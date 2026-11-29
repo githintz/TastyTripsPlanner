@@ -8,6 +8,12 @@ const OVERPASS = 'https://overpass-api.de/api/interpreter';
 
 const lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch { /* storage full or blocked */ } };
+/** fetch() that gives up after `ms`, so a slow service can never leave the UI waiting. */
+async function fetchT(url, ms = 6000, opts = {}) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), ms);
+  try { return await fetch(url, { ...opts, signal: ctl.signal }); } finally { clearTimeout(t); }
+}
 const photoUrl = (file, w = 1200) => (file ? `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(file)}?width=${w}` : '');
 export const thumbUrl = (file) => photoUrl(file, 160);
 
@@ -49,8 +55,8 @@ const IS_A_SIGHT = /(temple|shrine|museum|gallery|park|garden|tower|castle|palac
 
 async function wd(params) {
   const url = `${WD_API}?${new URLSearchParams({ format: 'json', origin: '*', ...params })}`;
-  const res = await fetch(url);
-  if (!res.ok) throw new Error('Place search is unavailable right now');
+  const res = await fetchT(url, 8000).catch(() => null);
+  if (!res || !res.ok) throw new Error('Place search is unavailable right now');
   return res.json();
 }
 
@@ -99,8 +105,8 @@ export async function popularNear(center, key) {
   OPTIONAL { ?item wdt:P18 ?img }
   SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
 } GROUP BY ?item ?itemLabel ?itemDescription ?coord ?links ORDER BY DESC(?links) LIMIT 300`;
-  const res = await fetch(`${WD_SPARQL}?format=json&query=${encodeURIComponent(query)}`, { headers: { Accept: 'application/sparql-results+json' } });
-  if (!res.ok) throw new Error('Popular places are unavailable right now. Try again in a minute.');
+  const res = await fetchT(`${WD_SPARQL}?format=json&query=${encodeURIComponent(query)}`, 25000, { headers: { Accept: 'application/sparql-results+json' } }).catch(() => null);
+  if (!res || !res.ok) throw new Error('Popular places are unavailable right now. Try again in a minute.');
   const j = await res.json();
   const seen = new Set();
   const list = j.results.bindings.map((b) => {
@@ -168,7 +174,7 @@ export async function hoursFor(qid) {
   if (!qid) return null;
   try {
     const q = `[out:json][timeout:8];nwr["wikidata"="${qid}"];out tags 3;`;
-    const res = await fetch(`${OVERPASS}?data=${encodeURIComponent(q)}`);
+    const res = await fetchT(`${OVERPASS}?data=${encodeURIComponent(q)}`, 7000);
     if (!res.ok) return null;
     const j = await res.json();
     const el = (j.elements || []).find((e) => e.tags && e.tags.opening_hours);
@@ -179,7 +185,7 @@ export async function hoursFor(qid) {
 /** A short readable address for a point (Nominatim reverse geocoding). */
 export async function addressFor(lat, lng) {
   try {
-    const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=16&accept-language=en&lat=${lat}&lon=${lng}`);
+    const res = await fetchT(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=16&accept-language=en&lat=${lat}&lon=${lng}`, 6000);
     if (!res.ok) return '';
     const j = await res.json();
     const a = j.address || {};

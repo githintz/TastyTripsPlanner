@@ -1796,20 +1796,20 @@ function popularSheet(trip) {
         if (!(await C.ensureName())) return;
         const x = st.list.find((y) => y.qid === ab.dataset.popAdd);
         ab.disabled = true; ab.classList.add('busy');
-        const h = await X.hoursFor(x.qid);
-        const address = await X.addressFor(x.lat, x.lng);
         const id = C.uniqueId(x.name, placesOf(trip).map((q) => q.id));
         const place = {
           id, kind: 'place', name: x.name, description: x.description ? x.description.charAt(0).toUpperCase() + x.description.slice(1) : '',
-          locationId: st.loc.id, address, lat: x.lat, lng: x.lng, setting: x.setting, duration: x.duration,
-          open: h ? h.open : '', close: h ? h.close : '', closedDays: h ? h.closedDays : [], dateFrom: '', dateTo: '',
+          locationId: st.loc.id, address: '', lat: x.lat, lng: x.lng, setting: x.setting, duration: x.duration,
+          open: '', close: '', closedDays: [], dateFrom: '', dateTo: '',
           price: '', link: '', image: x.image, notes: '', likes: [], qid: x.qid, wiki: x.wiki,
         };
+        // Add straight away; opening hours and address follow when the map services answer.
         C.store.update((d) => {
           const t = d.trips.find((y) => y.id === trip.id); if (!t) return;
           t.places = t.places || [];
           if (!t.places.some((q) => q.qid === place.qid)) t.places.push(clone(place));
         }, `Add ${x.name}`, { kind: 'place', action: 'added', tripId: trip.id, tripName: trip.name, placeId: id, target: x.name, details: ['From Popular places', `${SETTING[x.setting]} · ~${fmtDur(x.duration)}`] });
+        enrichPlace(trip.id, x);
         C.toast(`Added ${x.name}`);
         trip = C.getTrip(trip.id) || trip;
         draw();
@@ -1984,4 +1984,17 @@ export async function renderVisitedMap(el, list) {
     list.forEach((x) => L.circleMarker([x.lat, x.lng], { radius: 6, color: '#FFFFFF', weight: 2, fillColor: '#B8432F', fillOpacity: 1 }).addTo(map).bindPopup(`<b>${C.esc(x.name)}</b><br>${C.esc(x.trip)}`));
     map.fitBounds(list.map((x) => [x.lat, x.lng]), { padding: [24, 24], maxZoom: 12 });
   } catch (e) { el.innerHTML = `<p class="hint" style="padding:12px">${C.esc(e.message)}</p>`; }
+}
+
+/** Fill in opening hours and address for a place added from a suggestion, in the background. */
+async function enrichPlace(tripId, x) {
+  const [h, address] = await Promise.all([X.hoursFor(x.qid), X.addressFor(x.lat, x.lng)]);
+  if (!h && !address) return;
+  C.store.update((d) => {
+    const t = d.trips.find((y) => y.id === tripId);
+    const pl = t && (t.places || []).find((q) => q.qid === x.qid);
+    if (!pl) return;
+    if (address && !pl.address) pl.address = address;
+    if (h && !pl.open) { pl.open = h.open; pl.close = h.close; pl.closedDays = h.closedDays; }
+  }, `Details for ${x.name}`, null, { quiet: true });
 }
