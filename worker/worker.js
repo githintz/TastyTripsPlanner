@@ -20,6 +20,7 @@ async function init(db) {
     db.prepare('CREATE TABLE IF NOT EXISTS trips (id TEXT PRIMARY KEY, data TEXT NOT NULL, version INTEGER NOT NULL, updated_at TEXT)'),
     db.prepare('CREATE TABLE IF NOT EXISTS invites (code TEXT PRIMARY KEY, label TEXT, trip_ids TEXT NOT NULL, created_by TEXT, created_at TEXT)'),
     db.prepare('CREATE TABLE IF NOT EXISTS images (name TEXT PRIMARY KEY, type TEXT, data TEXT NOT NULL, created_at TEXT)'),
+    db.prepare('CREATE TABLE IF NOT EXISTS members (device TEXT NOT NULL, code TEXT NOT NULL, name TEXT, first_seen TEXT, last_seen TEXT, PRIMARY KEY (device, code))'),
   ]);
   ready = true;
 }
@@ -56,7 +57,7 @@ export default {
     const cors = {
       'Access-Control-Allow-Origin': env.ALLOWED_ORIGIN || '*',
       'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, X-Trip-Keys',
+      'Access-Control-Allow-Headers': 'Content-Type, X-Trip-Keys, X-User-Name, X-Device',
       'Access-Control-Max-Age': '86400',
     };
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
@@ -84,6 +85,7 @@ export default {
       }
 
       const who = await access(env, request);
+      if (parts[0] === 'trips' && parts.length === 1 && method === 'GET') await recordMember(env, request, who);
       const body = ['POST', 'PUT'].includes(method) ? await request.json().catch(() => ({})) : {};
 
       // ---- trips
@@ -150,6 +152,29 @@ export default {
         }
       }
 
+      // ---- people on each trip
+      if (parts[0] === 'members' && method === 'GET') {
+        if (!who.valid) return json({ members: {} });
+        const all = await db.prepare('SELECT id FROM trips').all();
+        const allIds = all.results.map((r) => r.id);
+        const rows = await db.prepare('SELECT m.code, m.name, m.first_seen, m.last_seen, i.label, i.trip_ids FROM members m LEFT JOIN invites i ON i.code = m.code').all();
+        const out = {};
+        for (const r of rows.results) {
+          if (r.code !== 'owner' && !r.trip_ids) continue; // invite was revoked
+          const ids = r.code === 'owner' ? allIds : JSON.parse(r.trip_ids);
+          for (const id of ids) {
+            if (!who.can(id)) continue;
+            const list = out[id] || (out[id] = {});
+            const k = String(r.name || 'Someone').toLowerCase();
+            const e = list[k] || (list[k] = { name: r.name || 'Someone', owner: false, via: [], joined: r.first_seen, lastSeen: r.last_seen });
+            if (r.code === 'owner') e.owner = true; else if (!e.via.includes(r.label || 'Invite')) e.via.push(r.label || 'Invite');
+            if (r.first_seen < e.joined) e.joined = r.first_seen;
+            if (r.last_seen > e.lastSeen) e.lastSeen = r.last_seen;
+          }
+        }
+        return json({ members: Object.fromEntries(Object.entries(out).map(([id, m]) => [id, Object.values(m)])) });
+      }
+
       // ---- invites
       const visibleInvite = (ids) => who.admin || ids.every((id) => who.tripIds.has(id));
       if (parts[0] === 'invites' && parts.length === 1 && method === 'GET') {
@@ -208,3 +233,19 @@ export default {
     }
   },
 };
+
+/** Remember which device (and name) uses which invite, so trips can list their people. */
+async function recordMember(env, request, who) {
+  const device = clean(request.headers.get('X-Device'), 40);
+  let name = '';
+  try { name = clean(decodeURIComponent(request.headers.get('X-User-Name') || ''), 40); } catch { /* ignore */ }
+  if (!device || !name || !who.valid) return;
+  const at = now();
+  const hourAgo = new Date(Date.now() - 3600e3).toISOString();
+  const stmts = who.keyInfo.map((k) => env.DB.prepare(
+    `INSERT INTO members (device, code, name, first_seen, last_seen) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(device, code) DO UPDATE SET name = excluded.name, last_seen = excluded.last_seen
+     WHERE members.name IS NOT excluded.name OR members.last_seen < ?`,
+  ).bind(device, k.admin ? 'owner' : k.code, name, at, at, hourAgo));
+  if (stmts.length) await env.DB.batch(stmts);
+}

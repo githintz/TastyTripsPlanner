@@ -32,6 +32,13 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
 export const getName = () => lsGet(LS_NAME, '').trim();
 export const setName = (n) => lsSet(LS_NAME, String(n || '').trim().slice(0, 40));
 
+/** A random, anonymous id for this browser, so one person isn't listed twice. */
+export function deviceId() {
+  let id = lsGet('tt.device', '');
+  if (!id) { id = `d${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`; lsSet('tt.device', id); }
+  return id;
+}
+
 export function getKeys() {
   const keys = readJSON(LS_KEYS, []);
   const legacy = lsGet(LS_LEGACY_CODE, '');
@@ -70,7 +77,7 @@ async function api(path, { method = 'GET', body } = {}) {
   try {
     res = await fetch(`${config.syncUrl}${path}`, {
       method,
-      headers: { 'Content-Type': 'application/json', 'X-Trip-Keys': getKeys().join(',') },
+      headers: { 'Content-Type': 'application/json', 'X-Trip-Keys': getKeys().join(','), 'X-User-Name': encodeURIComponent(getName()), 'X-Device': deviceId() },
       body: body === undefined ? undefined : JSON.stringify(body),
       cache: 'no-store',
     });
@@ -94,6 +101,7 @@ class Store {
     this.data = { trips: [] };
     this.versions = {};
     this.access = { admin: false, keys: [], empty: false };
+    this.members = {};
     this.mode = 'local'; // 'shared' | 'local'
     this.loadError = '';
     this.listeners = new Set();
@@ -124,6 +132,7 @@ class Store {
         const r = await this.fetchShared();
         Object.assign(this, r);
         this.mode = 'shared';
+        this.loadMembers();
         return;
       } catch (e) {
         this.loadError = e.message;
@@ -209,6 +218,12 @@ class Store {
       return;
     }
     throw new Error('Could not save: the trip kept changing. Try again.');
+  }
+
+  /** People who have opened each trip ({ tripId: [{ name, owner, via, joined, lastSeen }] }). */
+  async loadMembers() {
+    if (this.mode !== 'shared') return;
+    try { this.members = (await api('/members')).members || {}; this.emit(); } catch { /* older server: no list */ }
   }
 
   // ---- invites

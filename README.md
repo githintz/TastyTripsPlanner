@@ -30,6 +30,11 @@ repo. Nobody can see a trip without a code that unlocks it:
   Anyone with access to a trip can invite people to it; invites can be revoked at any time.
 - A friend who creates a new trip automatically gets a private code for it.
 
+**People**: the person button on a trip lists everyone who has opened it from an invite (and the
+owner), with which invite they joined through, since when, and when they were last active. Each
+browser gets a random anonymous id so one person isn't listed twice. Revoking an invite removes
+the people who joined through it. Trip cards show the group's avatars.
+
 The first time someone opens the site, it asks for their name. Names are shown on hearts and in the
 change log. They're self-reported, not verified accounts.
 

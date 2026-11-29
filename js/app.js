@@ -229,6 +229,7 @@ function tripCard(t, i, quiet) {
         <div style="display:flex;justify-content:space-between;align-items:center"><h2>${esc(t.name)}</h2>${I.next}</div>
         ${t.locations.length ? `<div class="tags">${t.locations.map((l) => `<span class="tag">${esc(l.name)}</span>`).join('')}</div>` : ''}
         <div class="stats"><span><b>${t.foods.length}</b> dishes</span><span><b>${(t.places || []).length}</b> places</span><span><b>${(t.days || []).length}</b> days</span></div>
+        ${peopleStack(t)}
         ${t.startDate ? `<div class="trip-when"><span class="hint">${esc(D.fmtDate(t.startDate))}${t.endDate ? ` – ${esc(D.fmtDate(t.endDate))}` : ''}</span>${st.label ? `<span class="countdown">${esc(st.label)}</span>` : ''}</div>` : ''}
       </div>
     </a>`;
@@ -282,7 +283,7 @@ function tripPage(trip, quiet = false) {
   return `<main class="page"${quiet ? ' style="animation:none"' : ''}>
     <div class="topbar">
       <a class="back" href="#/">${I.back}Trips</a>
-      <div style="display:flex;gap:8px">${store.mode === 'shared' ? `<button class="icon-btn" data-action="invite" aria-label="Invite people to this trip">${I.userPlus}</button>` : ''}${syncButton()}<button class="icon-btn" data-action="edit-trip" aria-label="Edit trip">${I.more}</button></div>
+      <div style="display:flex;gap:8px">${store.mode === 'shared' ? `<button class="icon-btn" data-action="people" aria-label="People on this trip">${I.userPlus}</button>` : ''}${syncButton()}<button class="icon-btn" data-action="edit-trip" aria-label="Edit trip">${I.more}</button></div>
     </div>
     <div class="hero-title">
       <h1>${esc(trip.name)}</h1>
@@ -1035,6 +1036,7 @@ function askName({ welcome = false } = {}) {
         const v = $('#nm-name', el).value.trim();
         if (!v) { const e = $('#nm-err', el); e.textContent = 'Please enter a name.'; e.hidden = false; return false; }
         setName(v); done = true; resolve(v);
+        if (store.mode === 'shared') store.load().then(() => store.emit()).catch(() => {});
         return true;
       },
       onClose() { if (!done) resolve(getName() || null); },
@@ -1107,6 +1109,57 @@ async function migrateOldData() {
     await store.importTrips(trips);
     toast(`Moved ${trips.map((t) => t.name).join(', ')}`);
   } catch (e) { toast(e.message, true); }
+}
+
+// ---------------------------------------------------------------- people
+
+function timeAgo(iso) {
+  if (!iso) return '';
+  const m = Math.round((Date.now() - Date.parse(iso)) / 60000);
+  if (m < 60) return 'active in the last hour';
+  if (m < 60 * 24) return `active ${Math.round(m / 60)} h ago`;
+  const d = Math.round(m / 1440);
+  return d === 1 ? 'active yesterday' : d < 30 ? `active ${d} days ago` : `active ${new Date(iso).toLocaleDateString()}`;
+}
+
+function peopleOf(trip) {
+  const list = (store.members || {})[trip.id] || [];
+  return [...list].sort((a, b) => (b.owner - a.owner) || (a.joined < b.joined ? -1 : 1));
+}
+
+function peopleStack(t) {
+  const list = peopleOf(t);
+  if (!list.length) return '';
+  const shown = list.slice(0, 4);
+  return `<div class="people-stack" aria-label="${esc(`${list.length} ${list.length === 1 ? 'person' : 'people'}: ${list.map((x) => x.name).join(', ')}`)}">
+    ${shown.map((x) => avatar(x.name)).join('')}${list.length > 4 ? `<span class="avatar more">+${list.length - 4}</span>` : ''}
+    <span class="hint">${list.length} ${list.length === 1 ? 'person' : 'people'}</span></div>`;
+}
+
+function peopleSheet(trip) {
+  const me = getName().toLowerCase();
+  const render = () => {
+    const list = peopleOf(trip);
+    return `
+      ${list.length ? `<ul class="people-list">${list.map((x) => `
+        <li class="person-row">
+          ${avatar(x.name)}
+          <div class="grow"><span class="pr-name"><b>${esc(x.name)}</b>${x.name.toLowerCase() === me ? '<span class="dbadge day">You</span>' : ''}${x.owner ? '<span class="dbadge ev">Owner</span>' : ''}</span>
+            <span class="hint">${x.owner ? 'Trip owner' : `Joined via ${esc(x.via.join(', '))}`} · since ${esc(new Date(x.joined).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }))} · ${esc(timeAgo(x.lastSeen))}</span></div>
+        </li>`).join('')}</ul>`
+    : '<div class="empty" style="margin:0"><h2>No one yet</h2><p>People show up here once they open the trip from an invite link.</p></div>'}
+      <p class="hint" style="margin:0">Names are what each person typed in. Someone appears after they first open the trip with an invite; revoking that invite removes them.</p>
+      <button class="primary-btn" id="pp-invite" style="height:44px;align-self:flex-start">${I.userPlusSm}&nbsp;Invite people</button>`;
+  };
+  openSheet({
+    title: `People on ${trip.name}`,
+    body: `<div id="pp-root" style="display:flex;flex-direction:column;gap:16px">${render()}</div>`,
+    onMount({ el, close }) {
+      const wire = () => el.querySelector('#pp-invite').addEventListener('click', () => { close(); inviteSheet([trip.id]); });
+      wire();
+      store.loadMembers().then(() => { const r = el.querySelector('#pp-root'); if (r) { r.innerHTML = render(); wire(); } });
+    },
+  });
 }
 
 // ---------------------------------------------------------------- invites
@@ -1283,6 +1336,7 @@ document.addEventListener('click', (e) => {
   switch (action) {
     case 'settings': settingsSheet(); break;
     case 'invite': inviteSheet(trip ? [trip.id] : []); break;
+    case 'people': if (trip) peopleSheet(trip); break;
     case 'migrate': migrateOldData(); break;
     case 'like': toggleLike(b.dataset.food); break;
     case 'sort': {
