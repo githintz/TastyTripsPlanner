@@ -4,6 +4,7 @@ import {
 } from './store.js';
 import { hydrateImage, resizeImage } from './images.js';
 import * as D from './destinations.js';
+import * as T from './tripmap.js';
 
 // ---------------------------------------------------------------- helpers
 
@@ -27,6 +28,7 @@ const I = {
   leaf: svg('<path d="M5 19c0-8 6-14 15-14 0 9-6 15-14 15"/><path d="M5 19l7-7"/>', 'xs'),
   leafMd: svg('<path d="M5 19c0-8 6-14 15-14 0 9-6 15-14 15"/><path d="M5 19l7-7"/>', 'sm'),
   pin: svg('<path d="M12 21s-7-6.2-7-11a7 7 0 0114 0c0 4.8-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/>', 'xs'),
+  pinMd: svg('<path d="M12 21s-7-6.2-7-11a7 7 0 0114 0c0 4.8-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/>', 'sm'),
   search: svg('<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4-4"/>', 'sm'),
   trash: svg('<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>', 'sm'),
   image: svg('<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="11" r="2"/><path d="M21 17l-5-5-8 7"/>', 'xs'),
@@ -137,8 +139,9 @@ function route() {
   if (!samePage) {
     closeDetail(true);
     D.closeOverlay(true);
+    T.unmount();
     current = { page: r.page, tripId: r.tripId };
-    if (r.page === 'trip') { ui.cat = 'all'; ui.q = ''; ui.tab = r.placeId || r.dayId ? 'destinations' : 'food'; }
+    if (r.page === 'trip') { ui.cat = 'all'; ui.q = ''; ui.tab = r.placeId || r.dayId ? 'destinations' : (ui.keepMap && r.tripId === ui.keepMap ? 'map' : 'food'); }
     renderPage();
     window.scrollTo(0, 0);
   }
@@ -164,6 +167,7 @@ function afterRender(app) {
     const trip = getTrip(current.tripId);
     hydrate(app, Object.fromEntries(trip.foods.map((f) => [`food:${f.id}`, f])));
     D.afterRender(app, trip);
+    if (ui.tab === 'map') T.mount($('#tab-content', app), trip);
   } else {
     hydrate(app, Object.fromEntries(store.data.trips.map((t) => [`trip:${t.id}`, t])));
     const vm = $('#visited-map', app);
@@ -179,6 +183,12 @@ function refresh() {
   const app = $('#app');
   if (current.page === 'trip') {
     const trip = getTrip(current.tripId);
+    if (ui.tab === 'map' && T.isMounted()) {
+      T.refresh(trip);
+      if (detail) { const food = trip.foods.find((f) => f.id === detail.foodId); if (food) fillDetail(trip, food); else closeDetail(); }
+      D.refreshOverlay(trip);
+      return;
+    }
     app.innerHTML = tripPage(trip, true);
     afterRender(app);
     if (detail) {
@@ -286,9 +296,15 @@ function tripPage(trip, quiet = false) {
       <span class="thumb"></span>
       <button data-action="tab" data-value="food" aria-pressed="${ui.tab === 'food'}">Food</button>
       <button data-action="tab" data-value="destinations" aria-pressed="${ui.tab === 'destinations'}">Destinations</button>
+      <button data-action="tab" data-value="map" aria-pressed="${ui.tab === 'map'}">Map</button>
     </div>
-    <div id="tab-content">${ui.tab === 'food' ? foodTab(trip, quiet) : D.destinationsTab(trip, quiet)}</div>
+    <div id="tab-content">${tabHTML(trip, quiet)}</div>
   </main>`;
+}
+
+function tabHTML(trip, quiet) {
+  if (ui.tab === 'map') return T.mapTab(trip);
+  return ui.tab === 'food' ? foodTab(trip, quiet) : D.destinationsTab(trip, quiet);
 }
 
 function destinationsTab() {
@@ -614,6 +630,8 @@ function foodForm(trip, food) {
               <span class="n">${i + 1}</span>
               <input class="input" data-spot="${i}" aria-label="${esc(l.name)} spot ${i + 1}" placeholder="Restaurant name" value="${esc(s.name)}" autocomplete="off">
               <button type="button" class="leaf-toggle" data-leaf="${i}" aria-pressed="${!!s.veg}" aria-label="Has a vegetarian version" title="Has a vegetarian version">${I.leafMd}</button>
+              <button type="button" class="leaf-toggle pin-toggle" data-pin="${i}" data-city="${esc(l.name)}" aria-pressed="${s.lat != null}"
+                ${s.lat != null ? `data-lat="${s.lat}" data-lng="${s.lng}" data-geo="${esc(s.geo || 'auto')}"` : ''} aria-label="Map location" title="${s.lat != null ? 'On the map' : 'Set map location'}">${I.pinMd}</button>
             </div>`).join('')}
         </div>`).join('') : '<span class="hint">Add a location to this trip first.</span>'}
       <span class="hint" id="ff-rule" hidden></span>
@@ -680,10 +698,25 @@ function foodForm(trip, food) {
         pressOnly(locSeg, b);
         $$('.loc-spots', el).forEach((box) => { box.hidden = box.dataset.loc !== b.dataset.value; });
       });
-      $$('.leaf-toggle', el).forEach((b) => b.addEventListener('click', () => {
+      $$('[data-leaf]', el).forEach((b) => b.addEventListener('click', () => {
         b.setAttribute('aria-pressed', String(b.getAttribute('aria-pressed') !== 'true')); checkRule();
       }));
-      $$('.loc-spots input', el).forEach((inp) => inp.addEventListener('input', checkRule));
+      $$('.loc-spots input', el).forEach((inp) => inp.addEventListener('input', () => {
+        checkRule();
+        // A new name means the old map position no longer applies (unless it was set by hand).
+        const pin = $('.pin-toggle', inp.closest('.spot-row'));
+        if (pin.dataset.geo !== 'manual') { delete pin.dataset.lat; delete pin.dataset.lng; delete pin.dataset.geo; pin.setAttribute('aria-pressed', 'false'); }
+      }));
+      $$('.pin-toggle', el).forEach((pin) => pin.addEventListener('click', async () => {
+        const row = pin.closest('.spot-row');
+        const name = $('input', row).value.trim();
+        if (!name) { toast('Type the restaurant name first'); return; }
+        const start = pin.dataset.lat ? { lat: +pin.dataset.lat, lng: +pin.dataset.lng } : null;
+        const r = await T.pickLocation({ title: name, query: `${name}, ${pin.dataset.city}`, city: pin.dataset.city, start });
+        if (!r) return;
+        pin.dataset.lat = r.lat; pin.dataset.lng = r.lng; pin.dataset.geo = 'manual';
+        pin.setAttribute('aria-pressed', 'true'); pin.title = 'On the map';
+      }));
 
       const conv = () => {
         const a = num($('#ff-min', el).value); const b = num($('#ff-max', el).value);
@@ -700,7 +733,7 @@ function foodForm(trip, food) {
         const missing = trip.locations.filter((l) => {
           const box = $(`.loc-spots[data-loc="${CSS.escape(l.id)}"]`, el);
           const rows = $$('.spot-row', box).filter((r) => $('input', r).value.trim());
-          return rows.length && !rows.some((r) => $('.leaf-toggle', r).getAttribute('aria-pressed') === 'true');
+          return rows.length && !rows.some((r) => $('[data-leaf]', r).getAttribute('aria-pressed') === 'true');
         });
         rule.hidden = !missing.length;
         rule.className = 'hint warn';
@@ -731,10 +764,12 @@ function foodForm(trip, food) {
       const spots = {};
       trip.locations.forEach((l) => {
         const box = $(`.loc-spots[data-loc="${CSS.escape(l.id)}"]`, el);
-        spots[l.id] = $$('.spot-row', box).map((r) => ({
-          name: $('input', r).value.trim(),
-          veg: $('.leaf-toggle', r).getAttribute('aria-pressed') === 'true',
-        })).filter((s) => s.name);
+        spots[l.id] = $$('.spot-row', box).map((r) => {
+          const pin = $('.pin-toggle', r);
+          const spot = { name: $('input', r).value.trim(), veg: $('[data-leaf]', r).getAttribute('aria-pressed') === 'true' };
+          if (pin.dataset.lat) { spot.lat = +pin.dataset.lat; spot.lng = +pin.dataset.lng; spot.geo = pin.dataset.geo || 'auto'; }
+          return spot;
+        }).filter((x) => x.name);
       });
       const out = {
         id: food ? food.id : uniqueId(name, trip.foods.map((x) => x.id)),
@@ -1275,6 +1310,7 @@ document.addEventListener('click', (e) => {
         c.innerHTML = `${on ? I.pin : ''}${esc(trip.locations.find((l) => l.id === c.dataset.loc).name)}`;
       });
       if (ui.tab === 'food') refreshGroups(trip);
+      else if (ui.tab === 'map') T.fitCity(trip);
       else { const box = $('#tab-content'); box.innerHTML = D.destinationsTab(trip); D.afterRender(box, trip); }
       break;
     }
@@ -1283,9 +1319,11 @@ document.addEventListener('click', (e) => {
       ui.tab = b.dataset.value;
       pressOnly(b.parentElement, b);
       const box = $('#tab-content');
-      box.innerHTML = ui.tab === 'food' ? foodTab(trip) : D.destinationsTab(trip);
+      if (ui.tab !== 'map') T.unmount();
+      box.innerHTML = tabHTML(trip);
       hydrate(box, Object.fromEntries(trip.foods.map((f) => [`food:${f.id}`, f])));
       D.afterRender(box, trip);
+      if (ui.tab === 'map') T.mount(box, trip);
       break;
     }
     case 'cat': {
@@ -1341,6 +1379,7 @@ document.addEventListener('keydown', (e) => {
 
 // ---------------------------------------------------------------- boot
 
+T.setup({ esc, store, toast, openSheet, activeLoc, getTrip, ensureName, syncSegmented, pressOnly });
 D.setup({
   store, esc, toast, openSheet, ensureName, getName, avatar, twoStepDelete, syncSegmented, pressOnly,
   activeLoc, hydrate, hydrateImage, uniqueId, getTrip, ui: () => ui,

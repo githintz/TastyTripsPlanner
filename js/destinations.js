@@ -190,7 +190,7 @@ export async function geocode(q) {
   if (!res.ok) throw new Error('Location search is busy, try again in a moment');
   return (await res.json()).map((r) => ({ name: r.display_name, lat: +r.lat, lng: +r.lon }));
 }
-async function cityCenter(name) {
+export async function cityCenter(name) {
   if (!name) return null;
   if (geoMem[name]) return geoMem[name];
   const cached = lsGet(`tt.geo.${name}`, '');
@@ -201,7 +201,7 @@ async function cityCenter(name) {
   } catch { /* ignore */ }
   return null;
 }
-function linkCoords(s) {
+export function linkCoords(s) {
   const m = /@(-?\d{1,3}\.\d+),(-?\d{1,3}\.\d+)/.exec(s) || /[?&](?:q|query|ll|destination)=(-?\d{1,3}\.\d+),\s*(-?\d{1,3}\.\d+)/.exec(s)
     || /^\s*(-?\d{1,3}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)\s*$/.exec(s);
   return m ? { lat: +m[1], lng: +m[2] } : null;
@@ -224,7 +224,7 @@ function loadLeaflet() {
   });
   return leafletP;
 }
-async function makeMap(el, opts = {}) {
+export async function makeMap(el, opts = {}) {
   const L = await loadLeaflet();
   const map = L.map(el, { zoomControl: false, attributionControl: true, ...opts });
   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -233,7 +233,7 @@ async function makeMap(el, opts = {}) {
   if (opts.zoomControl !== false) L.control.zoom({ position: 'bottomright' }).addTo(map);
   return { L, map };
 }
-const pinIcon = (L, label, cls = '') => L.divIcon({ className: '', html: `<span class="map-pin ${cls}">${label}</span>`, iconSize: [30, 30], iconAnchor: [15, 15] });
+export const pinIcon = (L, label, cls = '') => L.divIcon({ className: '', html: `<span class="map-pin ${cls}">${label}</span>`, iconSize: [30, 30], iconAnchor: [15, 15] });
 
 // ---------------------------------------------------------------- shared UI bits
 
@@ -1302,7 +1302,7 @@ function addFromTray(key, start) {
     const spot = ((f.spots || {})[day.locationId] || [])[0];
     stop = { id: uid('s'), type, refId: id, spot: spot ? spot.name : '', start: start ?? nextSlot(trip, day.stops, null), duration: 60 };
     const city = locName(trip, day.locationId);
-    if (spot) {
+    if (spot && spot.lat != null) { stop.lat = spot.lat; stop.lng = spot.lng; } else if (spot) {
       geocode(`${spot.name}, ${city}`).then((r) => {
         if (!r[0] || !ov || !ov.work) return;
         const s = ov.work.stops.find((x) => x.id === stop.id);

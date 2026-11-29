@@ -97,6 +97,18 @@ pins (OpenStreetMap). Location search uses OpenStreetMap's Nominatim.
 Data sources: [Wikidata](https://www.wikidata.org), [OpenStreetMap](https://www.openstreetmap.org)
 (Overpass and Nominatim). All free and keyless.
 
+## Map
+
+The **Map** tab shows places and food spots together. Choose *Places*, *Food* or *Both*; under
+*Food filters* pick one dish (shows all its spots, numbered by rank), how many spots per dish
+(top 1, top 2 or all) and which vegetarian options to show. Food pins are coloured by the dish's
+vegetarian status and numbered by rank. The location button shows your live position and follows
+you until you drag the map; every pin has *Directions* (opens Google Maps).
+
+Restaurants are stored by name, so the map looks them up on OpenStreetMap within each city (once,
+about one per second, then saved for everyone). Any it can't find are listed under *Fix*, where you
+can search or paste a Google Maps link. The dish editor has a pin button per restaurant for the same.
+
 ## Track changes
 
 Cloud button → **Track changes** lists every add, edit and delete in the trips you can see, grouped by
