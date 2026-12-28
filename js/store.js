@@ -72,16 +72,26 @@ export const isConnected = () => !!config.syncUrl;
 
 class HttpError extends Error { constructor(msg, status) { super(msg); this.status = status; } }
 
+// Older sync servers only allow Content-Type and X-Trip-Keys; the browser then
+// blocks the request outright. Once that happens, stop sending the extras.
+let basicHeaders = false;
+
 async function api(path, { method = 'GET', body } = {}) {
   let res;
-  try {
-    res = await fetch(`${config.syncUrl}${path}`, {
-      method,
-      headers: { 'Content-Type': 'application/json', 'X-Trip-Keys': getKeys().join(','), 'X-User-Name': encodeURIComponent(getName()), 'X-Device': deviceId() },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      cache: 'no-store',
+  const send = () => {
+    const headers = { 'Content-Type': 'application/json', 'X-Trip-Keys': getKeys().join(',') };
+    if (!basicHeaders) { headers['X-User-Name'] = encodeURIComponent(getName()); headers['X-Device'] = deviceId(); }
+    return fetch(`${config.syncUrl}${path}`, {
+      method, headers, body: body === undefined ? undefined : JSON.stringify(body), cache: 'no-store',
     });
-  } catch { throw new HttpError("Can't reach the sync server", 0); }
+  };
+  try {
+    res = await send();
+  } catch {
+    if (basicHeaders) throw new HttpError("Can't reach the sync server", 0);
+    basicHeaders = true;
+    try { res = await send(); } catch { basicHeaders = false; throw new HttpError("Can't reach the sync server", 0); }
+  }
   let j = null;
   try { j = await res.json(); } catch { /* empty */ }
   if (!res.ok) throw new HttpError((j && j.error) || res.statusText, res.status);
